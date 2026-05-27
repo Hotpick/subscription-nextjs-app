@@ -11,55 +11,61 @@ Customers can review transaction history, download invoices, and retry failed pa
 
 | Layer | Choice | Reason |
 |---|---|---|
-| Framework | Next.js 15 (App Router) | SSR, API routes, file-based routing |
+| Framework | Next.js 16.2.6 (App Router) | SSR, API routes, file-based routing |
 | Language | TypeScript | Type safety throughout |
-| Styling | Tailwind CSS | Utility-first, fast iteration |
-| Components | shadcn/ui | Accessible, unstyled-by-default, easy to theme |
+| Styling | Tailwind CSS v4 (`@theme inline`, oklch) | Utility-first, native CSS variables |
+| Components | shadcn/ui (base-ui/react) | Accessible, easy to theme |
 | Mock Data | In-memory module (`lib/mock-data.ts`) | Zero setup, no deps, sufficient for simulation |
-| Notifications | sonner (ships with shadcn) | Toast notifications |
+| Notifications | sonner | Toast notifications |
+| Icons | lucide-react | Consistent icon set |
 
 ---
 
 ## Visual Design
 
-- **Theme:** Dark mode only
-- **Brand feel:** Spotify-style — `#121212` bg, `#1DB954` green accent, `#282828` surface
-- **Font:** Geist (default Next.js 15)
+- **Theme:** Dark mode only (Spotify-style)
+- **Colors:** `#121212` bg · `#1DB954` green accent · `#282828` surface · `#E91429` red · `#B3B3B3` subdued
+- **Color space:** oklch throughout (`globals.css`)
+- **Font:** Geist Sans / Geist Mono (Next.js defaults)
+- **Style language:** Uppercase tracking labels, pill-shaped badges, large bold stat values, muted subdued text
 
 ---
 
 ## Functional Requirements
 
 ### 1. Transaction List
-- Display: Transaction ID, Description, Amount, Date/Time, Status badge
-- ~15 mock rows defined in `lib/mock-data.ts` (5 Failed, 8 Success, 2 Pending)
+- Display: Transaction ID, Description, Amount, Date, Status badge
+- 15 mock rows defined in `lib/mock-data.ts` (5 Failed, 8 Success, 2 Pending)
 - Paginated: 8 rows per page → 2 pages
+- Row hover highlight (`hover:bg-white/5`)
 
 ### 2. Status Filter
-- Tabs: All | Success | Failed | Pending
-- Filters the table; resets to page 1 on change
+- Pill-style tabs: All | Success | Failed | Pending
+- Filters the table; resets to page 1 and clears selection on change
 
 ### 3. Summary Stats Bar
-- Total Spend (sum of all successful transactions)
-- Success Rate (success count / total)
-- Failed Count
-- Pending Count
+- Total Spend (sum of successful transactions) — Spotify green
+- Success Rate (success / total) — Spotify green
+- Failed Count — Spotify red
+- Pending Count — muted foreground
+- Each stat has a colored lucide icon badge
 
 ### 4. Download Invoice
-- Button on every row
-- Clicking: enters 2-second "Generating PDF..." loading state
-- After 2s: browser downloads a dummy PDF file
-- Toast: "Invoice for #txn_xxx downloaded"
+- Icon-only button on every row (Download icon)
+- Clicking: enters 2-second "Generating PDF…" loading state (spinner)
+- After 2s: browser downloads a dummy PDF via programmatic `<a>` click
+- Toast: "Invoice for #txn_xxx downloaded" on success, error toast on failure
 
 ### 5. Batch Retry Failed Payments
-- Checkboxes appear only on rows with `Failed` status
-- "Retry Selected" button appears when ≥1 checkbox is checked
-- On click: fires concurrent POST /api/retry for each selected row
-- Each row independently shows a spinner while its request is in-flight
+- Checkboxes appear only on rows with `Failed` status and `retryState !== 'retrying'`
+- "Retry Selected (N)" button appears alongside status filter when ≥1 checkbox is checked
+- Button stays visible as "Retrying…" (spinner) while any selected row is in-flight
+- On click: fires concurrent POST /api/retry for each selected ID
+- Each row independently shows spinner + green "Retrying" text while its request is in-flight
 - On resolve (1–4s random delay):
-  - 80% chance: row status → `Success` (permanent, checkbox gone)
-  - 20% chance: row status stays `Failed` + toast: "Payment #txn_xxx could not be retried"
-- Successfully retried rows cannot be re-selected
+  - 80% chance: row status → `Success` (permanent via `updateTransaction`, checkbox gone)
+  - 20% chance: row stays `Failed` + error toast; checkbox re-appears (re-selectable)
+- `isRetrying` is scoped to the current page's rows only
 
 ---
 
@@ -79,23 +85,24 @@ Customers can review transaction history, download invoices, and retry failed pa
 
 ## State Management
 
-All state lives in React (no external state library needed):
+All state lives in React (no external state library). State was lifted during development to allow RetryButton to sit alongside StatusFilter in the layout.
 
 | State | Location | Type |
 |---|---|---|
 | Transactions list | `useTransactions` hook | `Transaction[]` |
-| Active status filter | `TransactionsPage` | `'All' \| 'Success' \| 'Failed' \| 'Pending'` |
+| Loading / error | `useTransactions` hook | `boolean` / `string \| null` |
+| Active status filter | `TransactionsPage` | `'All' \| TransactionStatus` |
 | Current page | `TransactionsPage` | `number` |
-| Selected row IDs | `TransactionsTable` | `Set<string>` |
-| Per-row retry state | `TransactionsTable` | `Map<string, 'idle' \| 'retrying' \| 'success' \| 'failed'>` |
-| Per-row invoice state | `TransactionRow` | `'idle' \| 'generating' \| 'done'` |
+| Selected row IDs | `TransactionsPage` | `Set<string>` |
+| Per-row retry state | `TransactionsPage` | `Map<string, RetryState>` |
+| Per-row invoice state | `TransactionRow` | `'idle' \| 'generating'` |
 
 ---
 
 ## Row State Machine (Failed rows)
 
 ```
-idle ──[select + Retry Selected]──► retrying (spinner)
+idle ──[select + Retry Selected]──► retrying (spinner, green text)
                                          │
                               ┌──────────┴──────────┐
                            80% success           20% failure
@@ -113,6 +120,7 @@ src/
 ├── app/
 │   ├── layout.tsx                  # Root layout (Toaster, fonts)
 │   ├── page.tsx                    # Redirect → /transactions
+│   ├── globals.css                 # Tailwind v4 + Spotify dark theme (oklch)
 │   ├── transactions/
 │   │   └── page.tsx                # Main transactions page
 │   ├── dashboard/
@@ -121,28 +129,27 @@ src/
 │   │   └── page.tsx                # Placeholder
 │   └── api/
 │       ├── transactions/
-│       │   └── route.ts            # GET transactions
+│       │   └── route.ts            # GET transactions (paginated)
 │       ├── retry/
-│       │   └── route.ts            # POST retry
+│       │   └── route.ts            # POST retry (80/20 random, 1–4s delay)
 │       └── invoice/
 │           └── [id]/
-│               └── route.ts        # GET dummy PDF
+│               └── route.ts        # GET dummy PDF blob
 ├── components/
 │   ├── layout/
-│   │   ├── Sidebar.tsx             # Nav sidebar
-│   │   └── AppShell.tsx            # Wraps page content
+│   │   └── AppShell.tsx            # Minimal shell (no sidebar)
 │   ├── transactions/
-│   │   ├── TransactionsPage.tsx    # Page-level state (filter, pagination)
-│   │   ├── StatsBar.tsx            # 4 stat cards
-│   │   ├── StatusFilter.tsx        # All/Success/Failed/Pending tabs
-│   │   ├── TransactionsTable.tsx   # Table + batch retry logic
-│   │   ├── TransactionRow.tsx      # Single row with all states
-│   │   └── RetryButton.tsx         # "Retry Selected" button
-│   └── ui/                         # shadcn/ui (auto-generated)
+│   │   ├── TransactionsPage.tsx    # All page state (filter, page, selection, retry)
+│   │   ├── StatsBar.tsx            # 4 stat cards with icons
+│   │   ├── StatusFilter.tsx        # Pill-style All/Success/Failed/Pending tabs
+│   │   ├── TransactionsTable.tsx   # Pure display table, uppercase headers
+│   │   ├── TransactionRow.tsx      # Single row, pill badges, hover state, invoice download
+│   │   └── RetryButton.tsx         # "Retry Selected" button (shown alongside StatusFilter)
+│   └── ui/                         # shadcn/ui (Badge, Button, Card, Checkbox, Table, Tabs…)
 ├── hooks/
-│   └── useTransactions.ts          # Fetches /api/transactions
+│   └── useTransactions.ts          # Fetches /api/transactions, AbortController, updateTransaction
 ├── types/
-│   └── transaction.ts              # Transaction type definitions
+│   └── transaction.ts              # Transaction type + TransactionStatus union
 └── lib/
     ├── mock-data.ts                # 15 hardcoded mock transactions (single source of truth)
     └── utils.ts                    # shadcn cn() utility
@@ -150,7 +157,7 @@ src/
 
 ---
 
-## Mock Data Plan (15 rows)
+## Mock Data (15 rows)
 
 | # | Description | Status |
 |---|---|---|
@@ -172,19 +179,20 @@ src/
 
 ---
 
-## Build Order
+## Completed Build Order
 
 1. Scaffold Next.js project
-2. Install deps (shadcn/ui, sonner)
-3. Configure shadcn/ui dark theme + Spotify green accent
+2. Install deps (shadcn/ui, sonner, lucide-react)
+3. Configure Tailwind v4 + Spotify dark theme in `globals.css` (oklch, semantic tokens)
 4. Create `lib/mock-data.ts` with 15 transactions
 5. API routes (read from mock-data, simulate delays in-process)
-6. Types
-7. useTransactions hook
-8. Sidebar + AppShell layout
-9. StatsBar
-10. StatusFilter
-11. TransactionsTable + TransactionRow
-12. RetryButton + retry logic
-13. Invoice download flow
-14. Placeholder pages (Dashboard, Settings)
+6. Types (`transaction.ts`)
+7. `useTransactions` hook (AbortController, error state, `updateTransaction`)
+8. AppShell layout (sidebar removed)
+9. StatsBar (icon badges, Spotify green/red colored values)
+10. StatusFilter (pill-style tabs, cursor-pointer, full-width on mobile)
+11. TransactionsTable (pure display, uppercase tracking headers)
+12. TransactionRow (pill badges, row hover, icon-only invoice button)
+13. RetryButton (alongside StatusFilter, uppercase tracking text)
+14. Retry state lifted to TransactionsPage; `isRetrying` scoped to current page
+15. Placeholder pages (Dashboard, Settings)
